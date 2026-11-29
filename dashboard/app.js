@@ -23,10 +23,27 @@
     [D.early_size, 'early finds below the floor'], [D.live_size, 'live-token set aside'],
     [money(D.floor_usd), 'watchlist TVL floor'], [D.global_multiple.toFixed(3) + 'x', 'global mcap / TVL median']
   ].map(function (s) { return '<div class="stat"><b>' + s[0] + '</b><span>' + s[1] + '</span></div>'; }).join('');
-  $('model-note').innerHTML = '<b>How the value is derived:</b> implied value = TVL x category mcap/TVL median ' +
-    '(learned from the snapshot\'s own launched protocols; thin categories use the global median) x a 7-day growth factor ' +
-    '(change clamped to -50%..+100%, weight 0.35) x an age factor (longer running with no token scores higher; under 30 days is discounted) ' +
-    'x a chain-breadth factor (+3% per extra chain, up to 7). Open any row to see its exact breakdown and farm plan.';
+  $('model-note').innerHTML = '<b>How the value is derived:</b> implied value = TVL x a shrunk mcap/TVL multiple ' +
+    '(category median blended toward the global median by sample count: (n x category + 3 x global) / (n + 3); a category with no launched peers ' +
+    'borrows its business-similarity group median, shrunk the same way) x a 7-day growth factor (change clamped to -50%..+100%, weight 0.35) ' +
+    'x an age factor (longer running with no token scores higher; under 30 days is discounted) x a chain-breadth factor (+3% per extra chain, up to 7). ' +
+    'Every row carries the sample count behind its multiple as a confidence badge: high (n>=5), medium (3-4), low (under 3). Open any row for its exact breakdown and farm plan.';
+  $('top10').innerHTML = '<h2>Top 10 by implied value</h2><div class="cards">' + rows.slice(0, 10).map(function (r) {
+    return '<div class="card" data-slug="' + esc(r.slug) + '"><div class="r">#' + r.rank + ' · ' + esc(r.category || '') + '</div>' +
+      '<div class="n">' + esc(r.name) + '</div><div class="v">' + money(r.implied_value_usd) + '</div>' +
+      '<div class="t">TVL ' + money(r.tvl_usd) + ' · confidence ' + r.model.confidence + ' (n=' + r.model.samples + ')</div></div>';
+  }).join('') + '</div>';
+  Array.prototype.forEach.call(document.querySelectorAll('.card'), function (c) {
+    c.addEventListener('click', function () { openDetail(c.getAttribute('data-slug')); });
+  });
+  $('method').innerHTML = '<h2>Method, in plain terms</h2>' +
+    '<p><b>Universe.</b> The snapshot holds 758 protocols at $5M+ TVL. ' + D.live_size + ' of them already record a token, so they are set aside and never ranked: ' +
+    'a launch radar only ranks protocols that record no token yet.</p>' +
+    '<p><b>Coverage.</b> All ' + D.watchlist_size + ' watchlist protocols (pre-token, $' + (D.floor_usd / 1e6) + 'M+ TVL, not a wrapped or staked product of a traded token) are on the board, ' +
+    'plus ' + D.early_size + ' early finds below that floor found by the same exclusions. The watchlist is the floor, never the ceiling.</p>' +
+    '<p><b>Multiples.</b> For each category, the median mcap/TVL of its launched protocols is the yardstick, shrunk toward the global median (' + D.global_multiple.toFixed(3) + 'x) ' +
+    'by sample count so a category with one peer cannot produce a wild value. Categories with no peers borrow a similarity group (risk &amp; insurance, lending &amp; credit, trading venues, staking &amp; restaking, yield &amp; allocation, wrappers &amp; CeDeFi, chains &amp; bridges).</p>' +
+    '<p><b>Limits.</b> An implied value is this model\'s claim about what a token would be worth if the record stayed as it is. It is not a prediction that a token will launch, or when.</p>';
 
   var cats = {}, chains = {};
   rows.forEach(function (r) { if (r.category) cats[r.category] = 1; (r.chains || []).forEach(function (c) { chains[c] = 1; }); });
@@ -62,6 +79,7 @@
         '<td class="num">' + (r.age_days == null ? '—' : r.age_days) + '</td>' +
         '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td>' +
         '<td><span class="pill ' + (r.watchlist ? 'watch' : 'early') + '">' + (r.watchlist ? 'WATCHLIST' : 'EARLY') + '</span>' +
+        '<span class="conf ' + r.model.confidence + '">' + r.model.confidence.toUpperCase() + ' n=' + r.model.samples + '</span>' +
         '<div class="bar"><i style="width:' + w + '%"></i></div></td></tr>';
     }).join('');
     Array.prototype.forEach.call(document.querySelectorAll('#rows tr'), function (tr) {
@@ -81,7 +99,7 @@
       '<div><b>' + esc(r.category || '—') + '</b><span>Category</span></div>' +
       '<div><b>' + (r.age_days == null ? 'unknown' : r.age_days + ' days') + '</b><span>Running, no token recorded</span></div></div>' +
       '<h3>Why this value — model breakdown</h3><div class="formula">' +
-      money(r.tvl_usd) + ' TVL x ' + m.multiple.toFixed(4) + ' (' + esc(m.multiple_source) + ')<br>' +
+      money(r.tvl_usd) + ' TVL x ' + m.multiple.toFixed(4) + ' (' + esc(m.multiple_source) + '; samples n=' + m.samples + ', confidence ' + m.confidence + ')<br>' +
       'x ' + m.growth_factor.toFixed(3) + ' growth (7d ' + (r.change_7d == null ? 'n/a' : Number(r.change_7d).toFixed(1) + '%') + ')' +
       ' x ' + m.age_factor.toFixed(3) + ' age x ' + m.breadth_factor.toFixed(3) + ' breadth (' + (r.chains || []).length + ' chains: ' + esc((r.chains || []).join(', ')) + ')' +
       '<br>= ' + money(r.implied_value_usd) + ' implied value</div>' +

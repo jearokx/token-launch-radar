@@ -15,6 +15,21 @@ body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",sys
 .stat span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
 .model-note{margin:10px 28px 0;background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:10px 14px;color:var(--muted)}
 .model-note b{color:var(--ink)}
+.top10{padding:14px 28px 0}
+.top10 h2,.method h2{font-size:14px;letter-spacing:.1em;color:var(--accent);margin:0 0 8px;text-transform:uppercase}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer}
+.card:hover{border-color:var(--accent)}
+.card .r{color:var(--muted);font-size:11px;letter-spacing:.08em}
+.card .n{font-weight:800;font-size:15px;margin:2px 0}
+.card .v{color:var(--accent);font-weight:800;font-size:17px}
+.card .t{color:var(--muted);font-size:12px}
+.method{margin:14px 28px 0;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px 14px;color:var(--muted)}
+.method b{color:var(--ink)}
+.conf{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;margin-left:6px}
+.conf.high{background:#0f2f2a;color:var(--good);border:1px solid var(--good)}
+.conf.medium{background:#3a2f10;color:var(--accent2);border:1px solid var(--accent2)}
+.conf.low{background:#3a1d1a;color:var(--bad);border:1px solid var(--bad)}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:16px 28px 10px}
 .controls input[type=search],.controls select{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
 .chk{color:var(--muted)} .count{margin-left:auto;color:var(--accent);font-weight:700}

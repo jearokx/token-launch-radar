@@ -7,9 +7,14 @@
 //
 //   1. For every protocol in the snapshot whose token already trades
 //      (mcap_usd present), compute ratio = mcap_usd / tvl_usd.
-//   2. Group those ratios by category and take the median per category.
-//      A category with fewer than MIN_SAMPLES launched peers falls back
-//      to the global median of all launched protocols.
+//   2. Group those ratios by category and take the median per category,
+//      then shrink it toward the global median by sample count:
+//      multiple = (n x category median + 3 x global median) / (n + 3).
+//      A category with no launched peers at all borrows its business-
+//      similarity group's median (shrunk the same way); only a category
+//      outside every group uses the raw global median. Each row records
+//      the sample count behind its multiple and a confidence level
+//      (n>=5 high, 3-4 medium, under 3 low).
 //   3. For a pre-token protocol:
 //        implied = TVL x category_multiple
 //                      x growth_factor   (7-day TVL change, clamped)
@@ -48,6 +53,8 @@ export interface Snapshot {
 export interface Breakdown {
   multiple: number;
   multiple_source: string;
+  samples: number;
+  confidence: 'high' | 'medium' | 'low';
   growth_factor: number;
   age_factor: number;
   breadth_factor: number;
@@ -85,10 +92,73 @@ export interface RadarData {
   rows: RadarRow[];
 }
 
-export const MODEL_VERSION = 'launch-radar-2';
+export const MODEL_VERSION = 'launch-radar-3';
 export const TARGET_ROWS = 288;
-export const MIN_SAMPLES = 3;
+/** Shrinkage strength: a category median is blended with the global median
+ *  as if the global median were worth this many extra samples. */
+export const SHRINK_K = 3;
 const DAY_MS = 86_400_000;
+
+/**
+ * Business-similarity groups for categories with no launched peers of
+ * their own. The grouping is by what the protocol does (risk management,
+ * wrappers, lending, trading, staking, infrastructure), never by name of
+ * any single protocol, and the group median is still computed from the
+ * snapshot's own launched protocols.
+ */
+const CATEGORY_GROUPS: Record<string, string> = {
+  'Risk Curators': 'Risk & insurance',
+  'Insurance': 'Risk & insurance',
+  'Collateral Management': 'Risk & insurance',
+  'Collateral Markets': 'Risk & insurance',
+  'Risk': 'Risk & insurance',
+  'CeDeFi': 'Wrappers & CeDeFi',
+  'Stablecoin Wrapper': 'Wrappers & CeDeFi',
+  'Dual-Token Stablecoin': 'Wrappers & CeDeFi',
+  'Governance Incentives': 'Wrappers & CeDeFi',
+  'Token Locker': 'Wrappers & CeDeFi',
+  'CDP': 'Lending & credit',
+  'CDP Manager': 'Lending & credit',
+  'Uncollateralized Lending': 'Lending & credit',
+  'Lending': 'Lending & credit',
+  'Dexs': 'Trading venues',
+  'Derivatives': 'Trading venues',
+  'Options': 'Trading venues',
+  'Options Vault': 'Trading venues',
+  'Prediction Market': 'Trading venues',
+  'OTC Marketplace': 'Trading venues',
+  'Interest Rate Derivatives': 'Trading venues',
+  'Liquid Staking': 'Staking & restaking',
+  'Liquid Restaking': 'Staking & restaking',
+  'Restaking': 'Staking & restaking',
+  'Restaked BTC': 'Staking & restaking',
+  'Staking Pool': 'Staking & restaking',
+  'Anchor BTC': 'Staking & restaking',
+  'Decentralized BTC': 'Staking & restaking',
+  'Yield': 'Yield & allocation',
+  'Yield Aggregator': 'Yield & allocation',
+  'Onchain Capital Allocator': 'Yield & allocation',
+  'Leveraged Farming': 'Yield & allocation',
+  'Farm': 'Yield & allocation',
+  'Liquidity Manager': 'Yield & allocation',
+  'Basis Trading': 'Yield & allocation',
+  'Bridge': 'Chains & bridges',
+  'Canonical Bridge': 'Chains & bridges',
+  'Cross Chain Bridge': 'Chains & bridges',
+  'Chain': 'Chains & bridges',
+  'Launchpad': 'Chains & bridges',
+  'DOR': 'Chains & bridges',
+  'Decentralized AI': 'Chains & bridges',
+  'AI Agents': 'Chains & bridges',
+  'NFT Marketplace': 'Chains & bridges',
+  'Payments': 'Chains & bridges',
+  'Crypto Card Issuer': 'Chains & bridges',
+};
+
+export function groupOf(category: string | null): string {
+  if (category === null) return 'Unclassified';
+  return CATEGORY_GROUPS[category] ?? category;
+}
 
 export function parseSnapshot(text: string): Snapshot {
   const raw = JSON.parse(text) as Snapshot;
@@ -116,39 +186,88 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/** Category mcap/TVL medians learned from the snapshot's launched protocols. */
-export function learnMultiples(snapshot: Snapshot): { byCategory: Map<string, number>; global: number } {
-  const groups = new Map<string, number[]>();
+export interface LearnedMultiples {
+  /** category -> { median, n } over launched protocols in that category */
+  byCategory: Map<string, { median: number; n: number }>;
+  /** similarity group -> { median, n } over launched protocols in that group */
+  byGroup: Map<string, { median: number; n: number }>;
+  global: number;
+  globalN: number;
+}
+
+/** Category and group mcap/TVL medians learned from launched protocols. */
+export function learnMultiples(snapshot: Snapshot): LearnedMultiples {
+  // Winsorise first: a launched protocol with a tiny TVL and a large token
+  // can carry a mcap/TVL ratio in the hundreds, and one such outlier must
+  // not become a whole category's yardstick. Every ratio is clamped to
+  // the snapshot's own 90th percentile before any median is taken.
+  const rawRatios: number[] = [];
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
+    const r = p.mcap_usd / p.tvl_usd;
+    if (Number.isFinite(r) && r > 0) rawRatios.push(r);
+  }
+  const sortedRatios = [...rawRatios].sort((a, b) => a - b);
+  const cap = sortedRatios.length > 0 ? sortedRatios[Math.min(sortedRatios.length - 1, Math.floor(sortedRatios.length * 0.9))]! : 3;
+  const catLists = new Map<string, number[]>();
+  const groupLists = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of snapshot.protocols) {
     if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
-    const ratio = p.mcap_usd / p.tvl_usd;
+    const ratio = Math.min(p.mcap_usd / p.tvl_usd, cap);
     if (!Number.isFinite(ratio) || ratio <= 0) continue;
     all.push(ratio);
     const key = p.category ?? '(none)';
-    const list = groups.get(key) ?? [];
-    list.push(ratio);
-    groups.set(key, list);
+    const cl = catLists.get(key) ?? [];
+    cl.push(ratio);
+    catLists.set(key, cl);
+    const g = groupOf(p.category);
+    const gl = groupLists.get(g) ?? [];
+    gl.push(ratio);
+    groupLists.set(g, gl);
   }
-  const global = all.length > 0 ? median(all) : 0.2;
-  const byCategory = new Map<string, number>();
-  for (const [key, list] of groups) {
-    if (list.length >= MIN_SAMPLES) byCategory.set(key, median(list));
-  }
-  return { byCategory, global };
+  const toStats = (m: Map<string, number[]>): Map<string, { median: number; n: number }> =>
+    new Map([...m.entries()].map(([k, v]) => [k, { median: median(v), n: v.length }]));
+  return {
+    byCategory: toStats(catLists),
+    byGroup: toStats(groupLists),
+    global: all.length > 0 ? median(all) : 0.2,
+    globalN: all.length,
+  };
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
+/** Blend a local median toward the global median by sample count. */
+function shrink(local: number, n: number, global: number): number {
+  return (n * local + SHRINK_K * global) / (n + SHRINK_K);
+}
+
 export function scoreProtocol(
   p: SnapshotProtocol,
   asOf: string,
-  multiples: { byCategory: Map<string, number>; global: number },
+  multiples: LearnedMultiples,
 ): { implied: number; breakdown: Breakdown } {
   const key = p.category ?? '(none)';
-  const fromCategory = multiples.byCategory.get(key);
-  const multiple = fromCategory ?? multiples.global;
-  const source = fromCategory !== undefined ? `category median (${key})` : 'global median (thin category)';
+  const cat = multiples.byCategory.get(key);
+  const grp = multiples.byGroup.get(groupOf(p.category));
+  let multiple: number;
+  let source: string;
+  let samples: number;
+  if (cat !== undefined) {
+    multiple = shrink(cat.median, cat.n, multiples.global);
+    source = `category median (${key}), shrunk toward global`;
+    samples = cat.n;
+  } else if (grp !== undefined) {
+    multiple = shrink(grp.median, grp.n, multiples.global);
+    source = `similarity-group median (${groupOf(p.category)}), shrunk toward global`;
+    samples = grp.n;
+  } else {
+    multiple = multiples.global;
+    source = 'global median (no launched peers in category or group)';
+    samples = 0;
+  }
+  const confidence: Breakdown['confidence'] = samples >= 5 ? 'high' : samples >= 3 ? 'medium' : 'low';
 
   const rawGrowth = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d) ? p.change_7d : 0;
   const growth = Math.min(100, Math.max(-50, rawGrowth));
@@ -168,6 +287,8 @@ export function scoreProtocol(
     breakdown: {
       multiple: round4(multiple),
       multiple_source: source,
+      samples,
+      confidence,
       growth_factor: round4(growthFactor),
       age_factor: round4(ageFactor),
       breadth_factor: round4(breadthFactor),
@@ -220,19 +341,34 @@ function openingAction(p: SnapshotProtocol, capital: number, chain: string): str
   return `Use the core product of ${n} on ${chain} with about $${capital} at stake: one real deposit, trade or stake that you keep open for the whole farming window.`;
 }
 
+const fmtUsd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
+
 export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
-  const chainList = p.chains.length > 1 ? p.chains.slice(0, 3).join(', ') : chain;
   const capital = capitalFor(p.tvl_usd);
   const weeks = weeksFor(age);
   const gas = gasFor(chain);
+  const growth = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d) ? p.change_7d : null;
+  const tvlFloor = fmtUsd(p.tvl_usd * 0.6);
   const steps = [
-    `Set up one dedicated wallet for ${p.name} and fund it with $${capital + 50} on ${chain}: $${capital} to farm with and $50 spare for fees, costing ${gas}. Time: 20 minutes once.`,
+    `Set up one dedicated wallet for ${p.name} and fund it with $${capital + 50} on ${chain}: $${capital} to farm with and $50 spare for fees, costing ${gas}. ${p.name} currently holds ${fmtUsd(p.tvl_usd)} of TVL, so a $${capital} position is a realistic retail size for it. Time: 20 minutes once.`,
     openingAction(p, capital, chain),
-    `Repeat one genuine action on ${p.name} every week for ${weeks} weeks (a swap, a supply top-up or a claim-and-restake on ${chainList}), about 15 minutes a week, costing ${gas} each time.`,
-    `Keep a simple log of every transaction hash, date and fee for ${p.name}; raise activity to twice a week in the final 2 weeks before any announced snapshot, still never exceeding $${capital * 2} total at risk.`,
-    `Review the position every Sunday for 10 minutes: exit if ${p.name} is exploited, if TVL falls more than 40% in a week, or if fees for a week pass $15 with no points or rewards program live.`,
   ];
+  if (growth !== null && growth >= 5) {
+    steps.push(`Ride the momentum, carefully: ${p.name}'s TVL grew ${growth.toFixed(1)}% in the last 7 days, so farm twice a week instead of once while growth stays above +5% a week, adding no more than $${capital} extra; drop back to weekly the first week growth turns negative.`);
+  }
+  if (age !== null && age < 30) {
+    steps.push(`Act as an early user: ${p.name} has only been tracked for ${age} days, so in week 1 also finish its onboarding, testnet, points or waitlist tasks if it offers any (usually free, 30-45 minutes), and screenshot the completion as proof of early activity.`);
+  }
+  if (p.chains.length >= 3) {
+    const legs = p.chains.slice(0, 3).map((c) => `${c} (${gasFor(c)})`).join('; ');
+    steps.push(`Rotate across chains: ${p.name} runs on ${p.chains.length} chains, so split the $${capital} across ${legs}, doing one genuine action per chain each week (about 25 minutes total) instead of concentrating everything on ${chain}.`);
+  }
+  steps.push(
+    `Repeat one genuine action on ${p.name} every week for ${weeks} weeks (a swap, a supply top-up or a claim-and-restake), about 15 minutes a week, costing ${gas} each time; ${p.name} has run ${age === null ? 'for an unrecorded length of time' : `for ${age} days`} with no token recorded, so consistency over ${weeks} weeks matters more than size.`,
+    `Keep a simple log of every transaction hash, date and fee for ${p.name}; raise activity to twice a week in the final 2 weeks before any announced snapshot, still never exceeding $${capital * 2} total at risk.`,
+    `Review the position every Sunday for 10 minutes: exit if ${p.name} is exploited, if its TVL falls below ${tvlFloor} (60% of today's ${fmtUsd(p.tvl_usd)}), or if weekly fees pass $15 with no points or rewards program live.`,
+  );
   return steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
 }
 
