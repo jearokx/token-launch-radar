@@ -51,11 +51,12 @@
   Object.keys(chains).sort().forEach(function (c) { $('f-chain').insertAdjacentHTML('beforeend', '<option>' + esc(c) + '</option>'); });
 
   function filtered() {
-    var q = $('q').value.trim().toLowerCase(), cat = $('f-cat').value, ch = $('f-chain').value, w = $('f-watch').checked;
+    var q = $('q').value.trim().toLowerCase(), cat = $('f-cat').value, ch = $('f-chain').value, w = $('f-watch').checked, tier = $('f-tier').value;
     return rows.filter(function (r) {
       if (q && (r.name + ' ' + r.slug).toLowerCase().indexOf(q) < 0) return false;
       if (cat && r.category !== cat) return false;
       if (ch && (r.chains || []).indexOf(ch) < 0) return false;
+      if (tier && r.tier !== tier) return false;
       if (w && !r.watchlist) return false;
       return true;
     });
@@ -79,6 +80,7 @@
         '<td class="num">' + (r.age_days == null ? '—' : r.age_days) + '</td>' +
         '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td>' +
         '<td><span class="pill ' + (r.watchlist ? 'watch' : 'early') + '">' + (r.watchlist ? 'WATCHLIST' : 'EARLY') + '</span>' +
+        '<span class="conf tier-' + r.tier.toLowerCase() + '">' + r.tier.toUpperCase() + '</span>' +
         '<span class="conf ' + r.model.confidence + '">' + r.model.confidence.toUpperCase() + ' n=' + r.model.samples + '</span>' +
         '<div class="bar"><i style="width:' + w + '%"></i></div></td></tr>';
     }).join('');
@@ -103,13 +105,14 @@
       'x ' + m.growth_factor.toFixed(3) + ' growth (7d ' + (r.change_7d == null ? 'n/a' : Number(r.change_7d).toFixed(1) + '%') + ')' +
       ' x ' + m.age_factor.toFixed(3) + ' age x ' + m.breadth_factor.toFixed(3) + ' breadth (' + (r.chains || []).length + ' chains: ' + esc((r.chains || []).join(', ')) + ')' +
       '<br>= ' + money(r.implied_value_usd) + ' implied value</div>' +
+      '<h3>The thesis, in one sentence</h3><p class="thesis">' + esc(r.thesis) + ' Tier: ' + r.tier + '.</p>' +
       '<h3>Farm plan</h3><ol>' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
     $('detail').classList.remove('hidden'); $('scrim').classList.remove('hidden');
     $('d-close').addEventListener('click', closeDetail);
   }
   function closeDetail() { $('detail').classList.add('hidden'); $('scrim').classList.add('hidden'); }
   $('scrim').addEventListener('click', closeDetail);
-  ['q', 'f-cat', 'f-chain', 'f-watch'].forEach(function (id) {
+  ['q', 'f-cat', 'f-chain', 'f-watch', 'f-tier'].forEach(function (id) {
     $(id).addEventListener('input', render); $(id).addEventListener('change', render);
   });
   Array.prototype.forEach.call(document.querySelectorAll('th[data-k]'), function (th) {

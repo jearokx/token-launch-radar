@@ -30,6 +30,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",sys
 .conf.high{background:#0f2f2a;color:var(--good);border:1px solid var(--good)}
 .conf.medium{background:#3a2f10;color:var(--accent2);border:1px solid var(--accent2)}
 .conf.low{background:#3a1d1a;color:var(--bad);border:1px solid var(--bad)}
+.conf.tier-prime{background:#12325e;color:#7db4ff;border:1px solid #7db4ff}
+.conf.tier-strong{background:#26303f;color:#b9c8dd;border:1px solid #5b6b82}
+.conf.tier-watch{background:transparent;color:var(--muted);border:1px solid var(--line)}
+.thesis{font-size:15px;line-height:1.55;color:var(--text)}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:16px 28px 10px}
 .controls input[type=search],.controls select{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
 .chk{color:var(--muted)} .count{margin-left:auto;color:var(--accent);font-weight:700}

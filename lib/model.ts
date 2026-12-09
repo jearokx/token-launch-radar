@@ -74,6 +74,8 @@ export interface BoardRow {
   watchlist: boolean;
   implied_value_usd: number;
   model: Breakdown;
+  tier: 'Prime' | 'Strong' | 'Watch';
+  thesis: string;
   farm_steps: string[];
 }
 
@@ -92,7 +94,7 @@ export interface RadarData {
   rows: RadarRow[];
 }
 
-export const MODEL_VERSION = 'launch-radar-3';
+export const MODEL_VERSION = 'launch-radar-4';
 export const TARGET_ROWS = 288;
 /** Shrinkage strength: a category median is blended with the global median
  *  as if the global median were worth this many extra samples. */
@@ -343,6 +345,37 @@ function openingAction(p: SnapshotProtocol, capital: number, chain: string): str
 
 const fmtUsd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
 
+/** The one risk that actually matters for this protocol's kind of product. */
+function riskNote(p: SnapshotProtocol, capital: number): string {
+  const c = (p.category ?? '').toLowerCase();
+  const n = p.name;
+  if (c.includes('bridge')) return `Know the bridge risk on ${n}: bridges are the most hacked contracts in crypto, so never leave more than $${capital} parked on the far side overnight; bridge in, act, and bridge back the same day.`;
+  if (c.includes('restaking') || c.includes('staking')) return `Know the staking risk on ${n}: staked positions can be locked or slashed, so keep the $${capital} in the most liquid staking option it offers and check the unbonding period before depositing, not after.`;
+  if (c.includes('lending') || c.includes('credit') || c.includes('cdp')) return `Know the lending risk on ${n}: if you borrow against the $${capital} deposit, keep the health factor above 2.0 and set a price alert, because a fast drawdown can liquidate the position you are farming with.`;
+  if (c.includes('perps') || c.includes('derivative') || c.includes('trading') || c.includes('options')) return `Know the trading risk on ${n}: farm with spot or hedged size only, never leverage, because one liquidation wipes out weeks of accumulated activity on ${n} and the $${capital} with it.`;
+  if (c.includes('curator') || c.includes('risk') || c.includes('yield') || c.includes('vault')) return `Know the vault risk on ${n}: a curator can change the underlying strategy without asking you, so re-read its vault allocation page monthly and be ready to withdraw the $${capital} if it moves into assets you would not hold directly.`;
+  if (c.includes('prediction')) return `Know the resolution risk on ${n}: only trade markets with an unambiguous resolution source, and never hold a position through a disputed settlement, where the $${capital} can be stuck for weeks.`;
+  if (c.includes('dex') || c.includes('amm') || c.includes('liquidity')) return `Know the liquidity risk on ${n}: if you provide liquidity with the $${capital}, prefer the deepest pair it has and check impermanent loss monthly against simply holding, exiting if the gap passes 10%.`;
+  return `Know the contract risk on ${n}: it is a ${p.category ?? 'DeFi'} protocol holding real funds, so keep total exposure at $${capital}, use the dedicated wallet only, and revoke approvals on ${n} the week you stop farming it.`;
+}
+
+/** Conviction tier: rank earns the tier, weak evidence caps it. */
+export function tierOf(rank: number, confidence: 'high' | 'medium' | 'low'): 'Prime' | 'Strong' | 'Watch' {
+  if (rank <= 20 && confidence !== 'low') return 'Prime';
+  if (rank <= 60) return 'Strong';
+  return 'Watch';
+}
+
+/** One plain sentence saying why this row sits where it sits. */
+export function thesisOf(p: SnapshotProtocol, b: Breakdown): string {
+  const growth = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d)
+    ? (p.change_7d >= 0 ? `TVL up ${p.change_7d.toFixed(1)}% in 7 days` : `TVL down ${Math.abs(p.change_7d).toFixed(1)}% in 7 days`)
+    : 'no 7-day TVL change recorded';
+  const age = b.age_days === null ? 'age unrecorded' : `${b.age_days} days tracked with no token yet`;
+  const src = b.multiple_source.startsWith('category') ? `the ${p.category} category median` : b.multiple_source.startsWith('group') ? `its similarity-group median (${b.multiple_source.replace('group:', '')})` : 'the global median';
+  return `${p.name} holds ${fmtUsd(p.tvl_usd)} across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}; ${growth}; priced at ${b.multiple.toFixed(3)}x ${src} from ${b.samples} launched peer${b.samples === 1 ? '' : 's'} (${b.confidence} confidence); ${age}.`;
+}
+
 export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
   const capital = capitalFor(p.tvl_usd);
@@ -364,6 +397,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
     const legs = p.chains.slice(0, 3).map((c) => `${c} (${gasFor(c)})`).join('; ');
     steps.push(`Rotate across chains: ${p.name} runs on ${p.chains.length} chains, so split the $${capital} across ${legs}, doing one genuine action per chain each week (about 25 minutes total) instead of concentrating everything on ${chain}.`);
   }
+  steps.push(riskNote(p, capital));
   steps.push(
     `Repeat one genuine action on ${p.name} every week for ${weeks} weeks (a swap, a supply top-up or a claim-and-restake), about 15 minutes a week, costing ${gas} each time; ${p.name} has run ${age === null ? 'for an unrecorded length of time' : `for ${age} days`} with no token recorded, so consistency over ${weeks} weeks matters more than size.`,
     `Keep a simple log of every transaction hash, date and fee for ${p.name}; raise activity to twice a week in the final 2 weeks before any announced snapshot, still never exceeding $${capital * 2} total at risk.`,
@@ -425,6 +459,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist: watch.has(s.p.slug),
     implied_value_usd: s.implied,
     model: s.breakdown,
+    tier: tierOf(i + 1, s.breakdown.confidence),
+    thesis: thesisOf(s.p, s.breakdown),
     farm_steps: farmSteps(s.p, s.breakdown.age_days),
   }));
 
